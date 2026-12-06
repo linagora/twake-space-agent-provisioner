@@ -53,6 +53,15 @@ managedConfig:
     # reads it from the variable of that name, which key_env must name.
     base_url: https://ai-api.linagora.com/v1
     key_env: LINAGORA_API_KEY
+    # Names the owner to the gateway on every call the agent makes, so that the
+    # gateway counts it for them. {email} is the owner's address, from the
+    # PersonalAgent's profile.email. Once it is written, a PersonalAgent without
+    # a usable address is refused (status reason MissingEmail or InvalidEmail),
+    # so turn it on when the PersonalAgents carry their owner's.
+    # Hermes sends default_headers on the OpenAI-compatible wire only: keep
+    # base_url the gateway's OpenAI-compatible root.
+    # default_headers:
+    #   x-litellm-customer-id: "email:{email}"
 
   # Allow-list per surface: upstream adds toolsets often, and a new one must not
   # reach the agent.
