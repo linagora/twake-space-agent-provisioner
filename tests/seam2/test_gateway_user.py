@@ -10,6 +10,7 @@ would make, and check what the gateway received.
 from __future__ import annotations
 
 import base64
+import time
 from typing import Any
 
 import pytest
@@ -43,8 +44,10 @@ def template_file(template_file, ai_gateway: FakeAiGateway):
     return template_file
 
 
-def agent_manifest(namespace: str, *, email: str) -> dict[str, Any]:
-    profile = {"firstName": "Jean", "language": "fr", "timezone": "Europe/Paris", "email": email}
+def agent_manifest(namespace: str, *, email: str | None = None) -> dict[str, Any]:
+    profile = {"firstName": "Jean", "language": "fr", "timezone": "Europe/Paris"}
+    if email is not None:
+        profile["email"] = email
     return {
         "apiVersion": "twake-space.linagora.com/v1alpha1",
         "kind": "PersonalAgent",
@@ -55,6 +58,16 @@ def agent_manifest(namespace: str, *, email: str) -> dict[str, Any]:
 
 def decoded(secret: dict[str, Any]) -> dict[str, str]:
     return {key: base64.b64decode(value).decode() for key, value in secret["data"].items()}
+
+
+def status_of(operator: OperatorHarness) -> dict[str, Any]:
+    agent = operator.kubectl.get("personalagent", NAME) or {}
+    return agent.get("status") or {}
+
+
+def refused_with(operator: OperatorHarness, reason: str) -> dict[str, Any] | None:
+    status = status_of(operator)
+    return status if status.get("phase") == "Failed" and status.get("reason") == reason else None
 
 
 def test_the_agents_calls_reach_the_gateway_with_its_owner(
@@ -77,3 +90,59 @@ def test_the_agents_calls_reach_the_gateway_with_its_owner(
     [request] = ai_gateway.requests
     assert request.key == SHARED_KEY
     assert request.user == f"email:{ADDRESS}"
+
+
+def test_an_agent_without_an_address_is_refused_before_it_has_a_bot(
+    operator: OperatorHarness, homeserver: FakeHomeserver
+) -> None:
+    operator.kubectl.create(agent_manifest(operator.namespace))
+
+    operator.wait_for(
+        lambda: refused_with(operator, "MissingEmail"),
+        message="the agent was not refused for want of an address",
+    )
+
+    # Several reconcile intervals pass: nothing was asked of the homeserver and
+    # nothing was created, so no bot exists whose calls would count for nobody.
+    time.sleep(3)
+    assert homeserver.calls == []
+    assert operator.kubectl.get("secret", SECRET) is None
+    assert operator.kubectl.get("statefulset", STATEFULSET) is None
+
+
+def test_an_agent_whose_address_cannot_be_sent_is_refused_without_naming_it(
+    operator: OperatorHarness, homeserver: FakeHomeserver
+) -> None:
+    address = "${LINAGORA_API_KEY}@example.org"
+    operator.kubectl.create(agent_manifest(operator.namespace, email=address))
+
+    status = operator.wait_for(
+        lambda: refused_with(operator, "InvalidEmail"),
+        message="the agent was not refused for its address",
+    )
+
+    time.sleep(3)
+    assert homeserver.calls == []
+    assert operator.kubectl.get("statefulset", STATEFULSET) is None
+    # The address is personal data: neither the status nor the events carry it.
+    messages = [event.get("message", "") for event in operator.kubectl.events(NAME)]
+    assert messages, "the refusal was not posted as an event"
+    assert address not in str(status) + " ".join(messages)
+
+
+def test_an_agent_is_provisioned_once_its_address_is_known(
+    operator: OperatorHarness, homeserver: FakeHomeserver
+) -> None:
+    operator.kubectl.create(agent_manifest(operator.namespace))
+    operator.wait_for(
+        lambda: refused_with(operator, "MissingEmail"), message="the agent was not refused"
+    )
+
+    operator.kubectl.patch("personalagent", NAME, {"spec": {"profile": {"email": ADDRESS}}})
+
+    configmap = operator.wait_for(
+        lambda: operator.kubectl.get("configmap", CONFIGMAP),
+        message="the agent was not provisioned once its address was set",
+    )
+    config = yaml.safe_load(configmap["data"]["config.yaml"])
+    assert config["model"]["default_headers"][USER_HEADER] == f"email:{ADDRESS}"

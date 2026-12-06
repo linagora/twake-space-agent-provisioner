@@ -82,6 +82,9 @@ spec:
                         The owner's address. A template that names the owner to
                         the AI gateway writes {email} in its managed
                         configuration, and the operator puts this address there.
+                        It refuses a resource without one (status reason
+                        MissingEmail), or with one it cannot send (InvalidEmail):
+                        plain ASCII, one @, and no $, { or }.
                 settingsVersion:
                   type: integer
                   format: int64
