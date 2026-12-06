@@ -64,7 +64,8 @@ spec:
                   type: object
                   description: >
                     The settings copied onto the resource, limited to what the
-                    agent needs. No extra personal data is stored.
+                    agent needs. No extra personal data is stored: the address
+                    is only there for a template that names the owner with it.
                   properties:
                     firstName:
                       type: string
@@ -74,6 +75,13 @@ spec:
                       type: string
                     timezone:
                       type: string
+                    email:
+                      type: string
+                      maxLength: 254
+                      description: >
+                        The owner's address. A template that names the owner to
+                        the AI gateway writes {email} in its managed
+                        configuration, and the operator puts this address there.
                 settingsVersion:
                   type: integer
                   format: int64
