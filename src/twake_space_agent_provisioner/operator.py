@@ -27,7 +27,7 @@ from . import naming
 from .cluster import Cluster
 from .config import Config
 from .matrix import HomeserverError, MatrixAppservice, RateLimited, retry_delay
-from .objects import build_objects
+from .objects import OwnerEmailError, build_objects, validate_owner_email
 from .template import Template
 
 logger = logging.getLogger(__name__)
@@ -152,6 +152,15 @@ async def reconcile(body: kopf.Body, patch: kopf.Patch, memo: kopf.Memo, **_: An
         _fail(body, patch, log, "InvalidUsername", f"invalid username {username!r}")
         return
 
+    # The owner's address, if the template names the owner with it, is checked
+    # before the bot exists: an agent refused for it leaves nothing behind.
+    profile = spec.get("profile") or {}
+    try:
+        validate_owner_email(context.template, profile)
+    except OwnerEmailError as error:
+        _fail(body, patch, log, error.reason, str(error))
+        return
+
     # A refusal already known for this generation: fail again without asking
     # the homeserver. Re-asking every interval would send the same doomed
     # request forever, once per agent.
@@ -183,7 +192,6 @@ async def reconcile(body: kopf.Body, patch: kopf.Patch, memo: kopf.Memo, **_: An
     patch.status["phase"] = PHASE_PROVISIONING
     patch.status["reason"] = "provisioning"
 
-    profile = spec.get("profile") or {}
     api_server_key = await _reuse_or_generate_api_server_key(context, name)
 
     # A homeserver outage is retried with a backoff: while a retry is pending,
