@@ -2,7 +2,8 @@
 
 Four objects, all owned by the PersonalAgent:
 
-- a ConfigMap with Hermes' managed configuration, plus the owner's timezone;
+- a ConfigMap with Hermes' managed configuration, plus the owner's timezone and,
+  when the template asks for it, their address;
 - a Secret with the managed environment and the random API server key;
 - a NetworkPolicy that denies all ingress;
 - a StatefulSet shaped like the hermes-agent chart, with the hardening the
@@ -16,13 +17,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
 import yaml
 
 from . import naming
-from .template import Homeserver, Template, owner_name
+from .template import Homeserver, Template, fill_email, owner_name
 
 #: Where the provisioner keeps the shared AI Gateway key. Read by the pod as an
 #: environment variable; never copied into the agent's own Secret.
@@ -42,6 +44,65 @@ class AgentObjects:
 
     def all(self) -> tuple[dict[str, Any], ...]:
         return (self.configmap, self.secret, self.networkpolicy, self.statefulset)
+
+
+class OwnerEmailError(ValueError):
+    """The owner's address cannot go in the agent's configuration.
+
+    ``reason`` is what the PersonalAgent's status shows. The messages never carry
+    the address: events and logs are not meant to hold it.
+    """
+
+    reason: str
+
+
+class MissingEmail(OwnerEmailError):
+    """The template names the owner's address, and the PersonalAgent has none."""
+
+    reason = "MissingEmail"
+
+
+class InvalidEmail(OwnerEmailError):
+    """The PersonalAgent's address is not one that can name its owner."""
+
+    reason = "InvalidEmail"
+
+
+def validate_owner_email(template: Template, profile: dict[str, Any]) -> str | None:
+    """The address that names the owner in the agent's configuration, if one is asked for.
+
+    None when the template does not ask for one. When it does, the PersonalAgent
+    must hold a usable one: a pod that cannot name its owner to the AI gateway is
+    refused, since its calls would be counted for nobody.
+    """
+    if not template.asks_for_owner_email:
+        return None
+    address = profile.get("email")
+    if not address:
+        raise MissingEmail(
+            "the agent template names the owner to the AI gateway, "
+            "and spec.profile.email is not set"
+        )
+    if not _is_sendable(address):
+        raise InvalidEmail(
+            "spec.profile.email is not an address the AI gateway can be told: "
+            "plain ASCII, one @, no $, { or }"
+        )
+    return address
+
+
+#: A plain `local@domain` address, in ASCII. It goes into a header value, and into
+#: a configuration in which Hermes expands `${NAME}` from the pod's environment,
+#: where the AI key is: so no `$`, `{` or `}`, and nothing a header value cannot
+#: carry. This says the address is safe to send, not that it exists.
+_SENDABLE_ADDRESS = re.compile(r"[A-Za-z0-9!#%&'*+/=?^_`|~.-]+@[A-Za-z0-9.-]+")
+
+#: The longest address mail carries (RFC 5321).
+_MAX_ADDRESS_LENGTH = 254
+
+
+def _is_sendable(address: str) -> bool:
+    return len(address) <= _MAX_ADDRESS_LENGTH and _SENDABLE_ADDRESS.fullmatch(address) is not None
 
 
 def _labels(name: str) -> dict[str, str]:
@@ -88,6 +149,9 @@ def build_objects(
     Secret across reconciles. ``ai_gateway_key`` is only used to fold the key's
     identity into the pod checksum; the key itself is never written into any
     object.
+
+    Raises ``OwnerEmailError`` when the template names the owner's address and
+    the profile holds no usable one.
     """
     owner_display = owner_name(
         profile.get("firstName"), profile.get("displayName"), username
@@ -127,8 +191,8 @@ def build_objects(
 
 
 def _managed_config(template: Template, profile: dict[str, Any]) -> dict[str, Any]:
-    """The template's managed configuration, plus the owner's timezone."""
-    config = dict(template.managed_config)
+    """The template's managed configuration, plus the owner's address and timezone."""
+    config = fill_email(template.managed_config, validate_owner_email(template, profile))
     timezone = profile.get("timezone")
     if timezone:
         config["timezone"] = timezone

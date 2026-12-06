@@ -17,6 +17,10 @@ from typing import Any
 
 import yaml
 
+#: Where the owner's address goes in the managed configuration. A deployment
+#: writes it in `model.default_headers` to name the owner to its AI gateway.
+EMAIL_PLACEHOLDER = "{email}"
+
 
 @dataclass(frozen=True)
 class Image:
@@ -100,6 +104,16 @@ class Template:
         text = texts.get(language or "") or texts.get(self.default_language) or ""
         return render(text, owner_name)
 
+    @property
+    def asks_for_owner_email(self) -> bool:
+        """Whether the managed configuration names the owner's address.
+
+        A deployment asks by writing ``{email}`` in it, in the header that names
+        the owner to its AI gateway, for instance. The placeholder is there
+        exactly when filling it, even with nothing, changes the configuration.
+        """
+        return fill_email(self.managed_config, "") != self.managed_config
+
     def persona(self, language: str | None, owner: str) -> str:
         return self._text(self.persona_texts, language, owner)
 
@@ -117,3 +131,18 @@ def owner_name(first_name: str | None, display_name: str | None, username: str) 
 
 def render(text: str, name: str) -> str:
     return text.replace("{name}", name)
+
+
+def fill_email(value: Any, email: str | None) -> Any:
+    """A copy of ``value`` with the owner's address in place of the placeholder.
+
+    It goes through the values of a mapping and the items of a list, not through
+    keys. Without an address, the placeholder stays as it is.
+    """
+    if isinstance(value, str):
+        return value if email is None else value.replace(EMAIL_PLACEHOLDER, email)
+    if isinstance(value, dict):
+        return {key: fill_email(item, email) for key, item in value.items()}
+    if isinstance(value, list):
+        return [fill_email(item, email) for item in value]
+    return value
